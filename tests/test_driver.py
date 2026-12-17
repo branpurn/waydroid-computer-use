@@ -77,6 +77,56 @@ def test_health_ok(driver: WaydroidDriver) -> None:
     h = driver.health()
     assert h.ok is True
     assert h.adb == "device"
+    assert h.serial == "192.0.2.10:5555"
+
+
+def test_health_autodetects_serial_when_unset(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = "List of devices attached\n192.0.2.10:5555\tdevice\n"
+    drv = WaydroidDriver(DriverConfig(serial="", freeze_path="/nope"), runner=fake_runner)
+    assert drv.serial == "192.0.2.10:5555"
+    h = drv.health()
+    assert h.ok is True
+    assert h.serial == "192.0.2.10:5555"
+    state = drv.device_state()
+    assert state["serial"] == "192.0.2.10:5555"
+
+
+def test_health_honors_explicit_serial(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = (
+        "List of devices attached\n"
+        "192.0.2.10:5555\tdevice\n"
+        "192.0.2.99:5555\tdevice\n"
+    )
+    drv = WaydroidDriver(
+        DriverConfig(serial="192.0.2.99:5555", freeze_path="/nope"),
+        runner=fake_runner,
+    )
+    assert drv.serial == "192.0.2.99:5555"
+    h = drv.health()
+    assert h.serial == "192.0.2.99:5555"
+
+
+def test_health_prefers_device_state_serial(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = (
+        "List of devices attached\n"
+        "emulator-5554\toffline\n"
+        "192.0.2.10:5555\tdevice\n"
+        "emulator-5556\tunauthorized\n"
+    )
+    drv = WaydroidDriver(DriverConfig(serial="", freeze_path="/nope"), runner=fake_runner)
+    assert drv.serial == "192.0.2.10:5555"
+    h = drv.health()
+    assert h.serial == "192.0.2.10:5555"
+
+
+def test_health_serial_none_when_no_device(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = "List of devices attached\n"
+    fake_runner.get_state = "unknown\n"
+    drv = WaydroidDriver(DriverConfig(serial="", freeze_path="/nope"), runner=fake_runner)
+    assert drv.serial is None
+    h = drv.health()
+    assert h.serial is None
+    assert h.ok is False
 
 
 def test_health_frozen_from_status(fake_runner: FakeRunner) -> None:
@@ -230,8 +280,18 @@ def test_helper_ui_tree_and_tap_element(driver: WaydroidDriver, fake_runner: Fak
     tapped = driver.tap_element(text="Play Store")
     assert tapped["matched"]["cx"] == 60
     clip = driver.clipboard_get()
+    assert clip["ok"] is True
     assert clip["text"] == "clip"
     assert driver.clipboard_set("new")["ok"]
+    assert driver.clipboard_get()["text"] == "new"
+
+
+def test_clipboard_empty_text_is_ok(driver: WaydroidDriver) -> None:
+    helper: FakeHelper = driver._test_helper  # type: ignore[attr-defined]
+    helper.clipboard = ""
+    clip = driver.clipboard_get()
+    assert clip["ok"] is True
+    assert clip["text"] == ""
 
 
 def test_ui_tree_helper_down_message(fake_runner: FakeRunner) -> None:

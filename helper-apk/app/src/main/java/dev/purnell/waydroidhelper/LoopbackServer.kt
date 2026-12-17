@@ -104,7 +104,13 @@ class LoopbackServer(
                 ""
             }
 
-            val result = waitOnMain(method, path, query, body)
+            // GET /clipboard may wait on a focused Activity; that needs the main
+            // thread, so invoke the handler on this HTTP worker instead of waitOnMain.
+            val result = if (method == "GET" && path == "/clipboard") {
+                invokeHandler(method, path, query, body)
+            } else {
+                waitOnMain(method, path, query, body)
+            }
             write(output, result.first, result.second)
         } catch (e: Exception) {
             Log.w(TAG, "client error: ${e.message}")
@@ -113,6 +119,24 @@ class LoopbackServer(
                 socket.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun invokeHandler(
+        method: String,
+        path: String,
+        query: Map<String, String>,
+        body: String,
+    ): Pair<Int, String> {
+        return try {
+            handler.handle(method, path, query, body)
+        } catch (e: Exception) {
+            Log.e(TAG, "handler", e)
+            500 to JSONObject()
+                .put("ok", false)
+                .put("error", "handler")
+                .put("detail", e.message ?: "error")
+                .toString()
         }
     }
 
@@ -125,16 +149,7 @@ class LoopbackServer(
         val lock = Object()
         var result: Pair<Int, String>? = null
         main.post {
-            result = try {
-                handler.handle(method, path, query, body)
-            } catch (e: Exception) {
-                Log.e(TAG, "handler", e)
-                500 to JSONObject()
-                    .put("ok", false)
-                    .put("error", "handler")
-                    .put("detail", e.message ?: "error")
-                    .toString()
-            }
+            result = invokeHandler(method, path, query, body)
             synchronized(lock) { lock.notifyAll() }
         }
         synchronized(lock) {
