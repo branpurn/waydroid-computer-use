@@ -30,7 +30,7 @@ class HelperService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Tree is pulled on demand from rootInActiveWindow.
+        // Tree is pulled on demand from all TYPE_APPLICATION window roots.
     }
 
     override fun onInterrupt() {}
@@ -60,24 +60,38 @@ class HelperService : AccessibilityService() {
         }
     }
 
+    private fun applicationRoots(): List<AccessibilityNodeInfo> {
+        return UiWindows.collectRoots(
+            windows = windows,
+            rootInActiveWindow = rootInActiveWindow,
+            typeOf = { it.type },
+            rootOf = { it.root },
+        )
+    }
+
     private fun healthJson(): JSONObject {
-        val root = rootInActiveWindow
+        val roots = applicationRoots()
         return JSONObject()
             .put("ok", true)
             .put("service", "waydroid-helper")
             .put("package", HelperService::class.java.`package`?.name ?: PACKAGE)
-            .put("hasRoot", root != null)
+            .put("hasRoot", roots.isNotEmpty())
             .put("listen", "${LoopbackServer.BIND_HOST}:${LoopbackServer.DEFAULT_PORT}")
     }
 
     private fun uiTreeJson(interactiveOnly: Boolean): JSONObject {
-        val root = rootInActiveWindow
-            ?: return JSONObject()
+        val roots = applicationRoots()
+        if (roots.isEmpty()) {
+            return JSONObject()
                 .put("ok", false)
                 .put("error", "no_root")
-                .put("message", "rootInActiveWindow is null; is the AccessibilityService enabled?")
+                .put("message", "no application window roots; is the AccessibilityService enabled?")
+        }
         val nodes = JSONArray()
-        walk(root, nodes, intArrayOf(0), interactiveOnly)
+        val index = intArrayOf(0)
+        for (root in roots) {
+            walk(root, nodes, index, interactiveOnly)
+        }
         return JSONObject()
             .put("ok", true)
             .put("interactive_only", interactiveOnly)
@@ -163,12 +177,13 @@ class HelperService : AccessibilityService() {
     }
 
     private fun findEditable(): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (focused != null && (focused.isEditable || focused.isFocused)) {
-            return focused
-        }
-        return findEditableWalk(root)
+        return UiWindows.findEditable(
+            roots = applicationRoots(),
+            inputFocus = { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) },
+            isEditable = { it.isEditable },
+            isFocused = { it.isFocused },
+            walkEditable = { findEditableWalk(it) },
+        )
     }
 
     private fun findEditableWalk(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {

@@ -334,6 +334,19 @@ def map_screenshot_coords(
     return int(round(x * sx)), int(round(y * sy))
 
 
+def parse_launcher_component(stdout: str) -> str | None:
+    """Parse `cmd package resolve-activity --brief` for a launcher component.
+
+    Returns the last non-empty line containing `/` (e.g. `com.android.settings/.Settings`).
+    `/system/bin/monkey` is unused: it crashes with exit 251 on LineageOS 20 Waydroid images.
+    """
+    for raw in reversed(stdout.splitlines()):
+        line = raw.strip()
+        if line and "/" in line:
+            return line
+    return None
+
+
 def flatten_ui_nodes(tree: Any) -> list[dict[str, Any]]:
     """Flatten a helper APK ui-tree JSON (root object or list) into nodes."""
     nodes: list[dict[str, Any]] = []
@@ -1039,16 +1052,35 @@ class WaydroidDriver:
             comp = activity if "/" in activity else f"{package}/{activity}"
             p = self.run_adb("shell", "am", "start", "-n", comp, check=False)
         else:
-            p = self.run_adb(
+            resolved = self.run_adb(
                 "shell",
-                "monkey",
-                "-p",
-                package,
+                "cmd",
+                "package",
+                "resolve-activity",
+                "--brief",
                 "-c",
                 "android.intent.category.LAUNCHER",
-                "1",
+                package,
                 check=False,
             )
+            component = None
+            if resolved.returncode == 0:
+                component = parse_launcher_component(self._decode(resolved.stdout))
+            if component:
+                p = self.run_adb("shell", "am", "start", "-n", component, check=False)
+            else:
+                p = self.run_adb(
+                    "shell",
+                    "am",
+                    "start",
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    "android.intent.category.LAUNCHER",
+                    "-p",
+                    package,
+                    check=False,
+                )
         if p.returncode != 0:
             raise DriverError(self._decode(p.stderr)[:300] or "launch failed", code="launch_failed")
         return {"ok": True, "op": "launch_app", "package": package, "activity": activity}

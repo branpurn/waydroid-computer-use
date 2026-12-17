@@ -118,7 +118,7 @@ class FakeRunner:
             parts = tuple(rest[1:])
             if parts in self.shell:
                 return self.shell[parts]
-            # Prefix match for monkey / am start extras
+            # Prefix match for am start extras / resolve-activity
             for key, proc in self.shell.items():
                 if parts[: len(key)] == key:
                     return proc
