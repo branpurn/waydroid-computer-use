@@ -20,7 +20,7 @@ python -m mcp_server --transport stdio
 
 ## Tools
 
-**Observe:** `health`, `device_state`, `screenshot(format, max_width?, quality?)`, `ui_tree(interactive_only=True)`
+**Observe:** `health`, `device_state`, `screenshot(format="jpeg", max_width=720, quality=80)` (always kept under the 1 MiB Streamable HTTP SSE limit), `ui_tree(interactive_only=True)`
 
 **Act** (optional `settle_ms`, `return_screenshot`): `tap`, `long_press`, `tap_element`, `swipe`, `drag`, `scroll`, `type_text`, `keyevent`
 

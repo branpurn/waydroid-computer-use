@@ -9,6 +9,7 @@ from control.driver import (
     DriverConfig,
     DriverError,
     HelperUnavailable,
+    SCREENSHOT_SSE_MAX_RAW_BYTES,
     WaydroidDriver,
     encode_adb_text,
     flatten_ui_nodes,
@@ -17,7 +18,7 @@ from control.driver import (
     png_dimensions,
     resolve_key,
 )
-from tests.conftest import FakeHelper, FakeRunner, make_png
+from tests.conftest import FakeHelper, FakeProc, FakeRunner, make_noise_png, make_png
 
 
 def test_png_dimensions() -> None:
@@ -170,6 +171,23 @@ def test_screenshot_png(driver: WaydroidDriver) -> None:
     assert shot.wm_height == 1888
     assert shot.width == 1080
     assert shot.height == 1888
+
+
+def test_screenshot_max_bytes_reencodes_noise_as_jpeg(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    noise = make_noise_png(800, 800)
+    assert len(noise) > 1_000_000
+    fake_runner.exec_out["screencap -p"] = FakeProc(noise)
+    shot = driver.screenshot(format="png", max_width=None, max_bytes=SCREENSHOT_SSE_MAX_RAW_BYTES)
+    assert len(shot.data) <= SCREENSHOT_SSE_MAX_RAW_BYTES
+    assert shot.format == "jpeg"
+    assert shot.mime == "image/jpeg"
+    assert shot.data[:2] == b"\xff\xd8"
+    assert shot.width > 0
+    assert shot.height > 0
+    assert shot.wm_width == 1080
+    assert shot.wm_height == 1888
 
 
 def test_scale_tap_uses_last_screenshot(driver: WaydroidDriver) -> None:
@@ -441,6 +459,85 @@ def test_helper_ui_tree_and_tap_element(driver: WaydroidDriver, fake_runner: Fak
     assert clip["text"] == "clip"
     assert driver.clipboard_set("new")["ok"]
     assert driver.clipboard_get()["text"] == "new"
+
+
+def _search_parent_tree() -> dict:
+    return {
+        "ok": True,
+        "nodes": [
+            {
+                "text": "",
+                "contentDesc": "",
+                "resourceId": "search_action_bar_two_pane",
+                "class": "android.view.ViewGroup",
+                "clickable": True,
+                "bounds": {"left": 0, "top": 40, "right": 1080, "bottom": 160},
+                "cx": 540,
+                "cy": 100,
+            }
+        ],
+    }
+
+
+def _search_full_tree() -> dict:
+    parent = _search_parent_tree()["nodes"][0]
+    child = {
+        "text": "Search",
+        "contentDesc": "",
+        "resourceId": "",
+        "class": "android.widget.TextView",
+        "clickable": False,
+        "bounds": {"left": 80, "top": 60, "right": 400, "bottom": 140},
+        "cx": 240,
+        "cy": 100,
+    }
+    return {
+        "ok": True,
+        "nodes": [
+            {**parent, "children": [child]},
+            child,
+        ],
+    }
+
+
+def test_tap_element_matches_interactive_without_fallback(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    helper: FakeHelper = driver._test_helper  # type: ignore[attr-defined]
+    fake_runner.set_shell("input", "tap", "60", "50")
+    tapped = driver.tap_element(text="Play Store")
+    assert tapped["ok"] is True
+    assert tapped["matched"]["cx"] == 60
+    assert helper.ui_tree_queries == [True]
+
+
+def test_tap_element_falls_back_to_full_tree_for_nonclickable_label(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    helper: FakeHelper = driver._test_helper  # type: ignore[attr-defined]
+    helper.tree = _search_parent_tree()
+    helper.full_tree = _search_full_tree()
+    helper.ui_tree_queries.clear()
+    fake_runner.set_shell("input", "tap", "240", "100")
+    tapped = driver.tap_element(text="Search")
+    assert tapped["ok"] is True
+    assert tapped["matched"]["text"] == "Search"
+    assert tapped["matched"]["cx"] == 240
+    assert tapped["matched"]["cy"] == 100
+    assert helper.ui_tree_queries == [True, False]
+
+
+def test_tap_element_not_found_when_neither_tree_matches(
+    driver: WaydroidDriver,
+) -> None:
+    helper: FakeHelper = driver._test_helper  # type: ignore[attr-defined]
+    helper.tree = _search_parent_tree()
+    helper.full_tree = _search_full_tree()
+    helper.ui_tree_queries.clear()
+    with pytest.raises(DriverError) as e:
+        driver.tap_element(text="Nope")
+    assert e.value.code == "element_not_found"
+    assert helper.ui_tree_queries == [True, False]
 
 
 def test_clipboard_empty_text_is_ok(driver: WaydroidDriver) -> None:

@@ -5,12 +5,26 @@ import struct
 import zlib
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request
 
 import pytest
 
 from control.driver import DriverConfig, WaydroidDriver
+
+
+def make_noise_png(width: int = 800, height: int = 800) -> bytes:
+    """High-entropy RGB PNG. zlib cannot shrink it; typically well over 1 MiB."""
+    pytest.importorskip("PIL")
+    import os
+    from io import BytesIO
+
+    from PIL import Image
+
+    im = Image.frombytes("RGB", (width, height), os.urandom(width * height * 3))
+    buf = BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def make_png(width: int = 8, height: int = 8, rgb: tuple[int, int, int] = (0, 128, 255)) -> bytes:
@@ -162,6 +176,8 @@ class FakeHelper:
             ],
         }
         self.fail = False
+        self.full_tree: dict[str, Any] | None = None
+        self.ui_tree_queries: list[bool] = []
 
     def __call__(self, req: Request, timeout: float) -> FakeHelperResponse:
         if self.fail:
@@ -174,7 +190,11 @@ class FakeHelper:
         if path == "/health" and method == "GET":
             return FakeHelperResponse({"ok": True, "service": "waydroid-helper"})
         if path == "/ui-tree" and method == "GET":
-            return FakeHelperResponse(self.tree)
+            qs = parse_qs(parsed.query)
+            interactive = (qs.get("interactive_only") or ["true"])[0].lower() != "false"
+            self.ui_tree_queries.append(interactive)
+            payload = self.tree if interactive else (self.full_tree or self.tree)
+            return FakeHelperResponse(payload)
         if path == "/type" and method == "POST":
             self.typed.append(body)
             return FakeHelperResponse({"ok": True, "typed": body.get("text", "")})

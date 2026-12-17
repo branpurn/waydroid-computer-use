@@ -17,6 +17,8 @@ from control.driver import (  # noqa: E402
     AdbNotFound,
     DriverError,
     HelperUnavailable,
+    SCREENSHOT_SSE_MAX_RAW_BYTES,
+    Screenshot,
     WaydroidDriver,
     settle,
 )
@@ -43,6 +45,10 @@ RecoverAction = Literal["unfreeze", "reconnect_adb", "restart_session"]
 ImageFormat = Literal["png", "jpeg"]
 ScrollDirection = Literal["up", "down", "left", "right"]
 
+MCP_SCREENSHOT_DEFAULT_FORMAT: ImageFormat = "jpeg"
+MCP_SCREENSHOT_DEFAULT_QUALITY = 80
+MCP_SCREENSHOT_DEFAULT_MAX_WIDTH = 720
+
 DEFAULT_HOST = os.environ.get("WAYDROID_MCP_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("WAYDROID_MCP_PORT", "8766"))
 
@@ -66,6 +72,22 @@ def _err(exc: BaseException) -> dict[str, Any]:
     return {"ok": False, "error": code, "detail": str(exc)}
 
 
+def _mcp_screenshot(
+    driver: WaydroidDriver,
+    *,
+    format: str = MCP_SCREENSHOT_DEFAULT_FORMAT,
+    max_width: int | None = MCP_SCREENSHOT_DEFAULT_MAX_WIDTH,
+    quality: int | None = MCP_SCREENSHOT_DEFAULT_QUALITY,
+) -> Screenshot:
+    """Capture a screenshot that always fits under the Streamable HTTP SSE limit."""
+    return driver.screenshot(
+        format=format,
+        max_width=max_width,
+        quality=quality,
+        max_bytes=SCREENSHOT_SSE_MAX_RAW_BYTES,
+    )
+
+
 def _with_shot(
     driver: WaydroidDriver,
     result: dict[str, Any],
@@ -77,7 +99,7 @@ def _with_shot(
     if not return_screenshot:
         return result
     try:
-        shot = driver.screenshot(format="png")
+        shot = _mcp_screenshot(driver)
     except DriverError as e:
         result["screenshot_error"] = _err(e)
         return result
@@ -130,17 +152,23 @@ def create_mcp(driver: WaydroidDriver | None = None, **fastmcp_kwargs: Any) -> F
 
     @mcp.tool()
     def screenshot(
-        format: ImageFormat = "png",
-        max_width: int | None = None,
-        quality: int | None = None,
+        format: ImageFormat = MCP_SCREENSHOT_DEFAULT_FORMAT,
+        max_width: int | None = MCP_SCREENSHOT_DEFAULT_MAX_WIDTH,
+        quality: int | None = MCP_SCREENSHOT_DEFAULT_QUALITY,
     ) -> list:
         """Capture the Android display. Returns an image plus JSON metadata.
 
-        Metadata includes encoded width/height, `wm_width`/`wm_height` (from
-        `wm size`, never Weston), density, and scale. Use those to map taps
-        from a downscaled JPEG/PNG back onto device coordinates.
+        Defaults to JPEG (quality=80, max_width=720, aspect ratio preserved)
+        so Streamable HTTP SSE events stay under 1 MiB. Any call — including
+        `format="png"` or `max_width=None` on a photographic screen — is
+        re-encoded (JPEG, then lower quality / width) until raw bytes are
+        under 650 KiB. Metadata reports the actual `mime` / dimensions.
+        `wm_width`/`wm_height` come from `wm size` (never Weston); use those
+        plus `scale` to map taps from the returned image onto device pixels.
         """
-        shot = drv.screenshot(format=format, max_width=max_width, quality=quality)
+        shot = _mcp_screenshot(
+            drv, format=format, max_width=max_width, quality=quality
+        )
         return _image_and_json(shot.data, shot.format, shot.metadata())
 
     @mcp.tool()
