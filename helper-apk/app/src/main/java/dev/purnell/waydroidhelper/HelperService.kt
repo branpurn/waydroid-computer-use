@@ -32,7 +32,7 @@ class HelperService : AccessibilityService() {
 
     override fun onDestroy() {
         server?.stop()
-        server = None
+        server = null
         super.onDestroy()
     }
 
@@ -148,7 +148,7 @@ class HelperService : AccessibilityService() {
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (submit && android.os.Build.VERSION.SDK_INT >= 30) {
-            target.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+            target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return 200 to JSONObject()
             .put("ok", ok)
