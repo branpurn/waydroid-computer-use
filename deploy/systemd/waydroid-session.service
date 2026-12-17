@@ -1,0 +1,17 @@
+[Unit]
+Description=Waydroid session (against headless Weston)
+After=waydroid-weston.service
+Wants=waydroid-weston.service
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=WAYLAND_DISPLAY=wayland-waydroid
+EnvironmentFile=-%h/.config/waydroid-computer-use.env
+ExecStart=/usr/bin/waydroid session start
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

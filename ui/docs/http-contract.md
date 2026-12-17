@@ -18,7 +18,7 @@ All paths are relative to a single configurable **API base URL**.
 | `VITE_API_BASE_URL` | Accepted alias |
 | UI Connection field | Editable; persisted to `localStorage` |
 
-Example shape (not a real host): `http://localhost:8787`
+Example shape (not a real host): `http://localhost:8765`
 
 ## Coordinate space
 
@@ -69,7 +69,7 @@ PoC polling: viewer polls every ~500–1000ms. MJPEG/`multipart` or WebSocket ca
 
 ### `GET /actions?limit=50`
 
-Recent actions for the “last actions” list + overlay.
+Recent **recorded** actions for the “last actions” list + overlay. Each item includes `id` and `ts` (unix ms). The control server also returns `catalog` (schema examples); the viewer reads `actions` only.
 
 **200**
 ```json

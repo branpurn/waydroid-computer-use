@@ -1,5 +1,22 @@
 .env
 *.png
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.venv/
 node_modules/
 .DS_Store
+
+# Helper APK / Android
+helper-apk/.gradle/
+helper-apk/**/build/
+helper-apk/local.properties
+helper-apk/.idea/
+*.apk
+*.aab
+*.iml

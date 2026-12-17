@@ -1,0 +1,15 @@
+[Unit]
+Description=Waydroid ADB preflight (guest IP, adb_keys, helper APK)
+After=waydroid-session.service
+Requires=waydroid-session.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=120
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+EnvironmentFile=-%h/.config/waydroid-computer-use.env
+ExecStart=%h/bin/waydroid-preflight.sh
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "waydroid-computer-use"
+version = "0.2.0"
+description = "Waydroid computer-use control plane, HTTP API, and FastMCP server"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "branpurn" }]
+dependencies = [
+  "mcp>=1.8,<3",
+  "uvicorn>=0.30",
+  "starlette>=0.37",
+]
+
+[project.optional-dependencies]
+image = ["pillow>=10"]
+dev = ["pytest>=8", "pillow>=10"]
+
+[project.scripts]
+waydroid-mcp = "mcp_server.server:main"
+waydroid-control = "control.http_server:main"
+
+[tool.setuptools.packages.find]
+include = ["control*", "mcp_server*"]
+
+[tool.setuptools.package-data]
+control = ["schema.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

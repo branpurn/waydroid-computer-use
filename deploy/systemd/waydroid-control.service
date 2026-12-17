@@ -1,10 +1,13 @@
 [Unit]
 Description=Waydroid computer-use control HTTP API
-After=network-online.target
-Wants=network-online.target
+After=network-online.target waydroid-preflight.service
+Wants=network-online.target waydroid-preflight.service
 
 [Service]
 Type=simple
+Environment=CONTROL_HOST=127.0.0.1
+Environment=CONTROL_PORT=8765
+EnvironmentFile=-%h/.config/waydroid-computer-use.env
 ExecStart=%h/bin/waydroid-control-start.sh
 Restart=always
 RestartSec=5

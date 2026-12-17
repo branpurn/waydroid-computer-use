@@ -1,13 +1,21 @@
 # waydroid-computer-use
 
-**Computer-use for [Waydroid](https://waydro.id/) on Fedora**: see the Android screen, tap/swipe/type, and drive apps from an agent or a human operator UI.
+**Computer-use for [Waydroid](https://waydro.id/) on Fedora**: see the Android screen, tap/swipe/type, and drive apps from an agent, MCP client, or a human operator UI.
 
-This repo is a **general** control stack (ADB-backed HTTP API + agent loop + viewer). It is **not** a tic-tac-toe product — a Play Store → tic-tac-toe → win path exists only as a **PoC done flag**.
+This repo is a **general** control stack (shared Python driver → HTTP API + FastMCP + viewer). It is **not** a tic-tac-toe product — a Play Store → tic-tac-toe → win path exists only as a **PoC done flag**.
 
 ## Assumptions
 
 - **Waydroid on Fedora** is the only environment assumption.
 - How you reach that host (SSH, VPN, LAN, reverse tunnel, …) is **your** deployment concern. Configure it; do not bake lab topology into this repo.
+
+Verified against Fedora + Waydroid 1.6.x + Android 13 / SDK 33 LineageOS 20 GApps:
+
+- `uiautomator dump` is **broken** on this image — UI trees come from the helper APK, not uiautomator.
+- `cmd clipboard` is unimplemented; Unicode/`adb input text` is mangled by LatinIME — use the helper APK for UTF-8 typing and clipboard.
+- `ro.adb.secure=1`: after session start, `adb connect` stays `unauthorized` until the host `~/.android/adbkey.pub` is in guest `/data/misc/adb/adb_keys` (`0640 root:shell`). Preflight does this idempotently.
+- `wm size` (e.g. 1080×1888) and PNG dimensions are the coordinate space, **not** Weston `--width/--height`.
+- Live freeze path: `/sys/fs/cgroup/lxc.payload.waydroid/cgroup.freeze`.
 
 ## Architecture
 
@@ -15,18 +23,23 @@ This repo is a **general** control stack (ADB-backed HTTP API + agent loop + vie
 flowchart LR
   UI[Operator / viewer UI] --> API[Control HTTP API]
   Loop[Agent loop] --> API
-  API -->|ADB| WD[Waydroid Android]
-  API -.->|optional host tools| Fed[Fedora host]
+  MCP[MCP clients] --> FastMCP
+  FastMCP --> Driver
+  API --> Driver
+  Driver -->|ADB + helper APK| WD[Waydroid Android]
 ```
 
 | Layer | Path | Role |
 |-------|------|------|
-| **Control** | `control/` | App-agnostic primitives + HTTP (`/health`, `/frame`, `/actions`, `/action`) |
-| **Agent** | `agent/` | TypeScript loop + `HttpControlBackend`; PoC policy under `agent/src/poc/` |
-| **Viewer** | `ui/` | Vite/React operator UI (configurable API base) |
-| **Docs** | `docs/` | Architecture, survey, agent loop, PoC notes |
+| **Driver** | `control/driver.py` | ADB, freeze, `wm size`, input, apps, helper loopback |
+| **Control HTTP** | `control/http_server.py` | `/health`, `/frame`, `/actions`, `/action` (schema-validated) |
+| **MCP** | `mcp_server/` | FastMCP Streamable HTTP (`127.0.0.1:8766`) + stdio |
+| **Helper APK** | `helper-apk/` | AccessibilityService + loopback HTTP (`127.0.0.1:8768`) |
+| **Agent** | `agent/` | TypeScript loop + `HttpControlBackend` |
+| **Viewer** | `ui/` | Vite/React operator UI (default API `http://localhost:8765`) |
+| **Deploy** | `deploy/systemd/` | Headless Weston, session, preflight, control, MCP |
 
-Canonical action shapes: [`control/schema.json`](./control/schema.json)  
+Canonical HTTP action shapes: [`control/schema.json`](./control/schema.json)  
 (`screenshot` / `tap` / `swipe` / `type` / `keyevent`)
 
 ## Quickstart
@@ -36,7 +49,7 @@ Canonical action shapes: [`control/schema.json`](./control/schema.json)
 ```bash
 cp .env.example .env
 # Set WAYDROID_SSH_* if you use scripts/ssh-waydroid.sh
-# Set CONTROL_* / ADB* for the control server
+# Set CONTROL_* / WAYDROID_MCP_TOKEN / ADB* as needed
 ```
 
 Optional SSH helper (no hardcoded hosts):
@@ -47,40 +60,54 @@ Optional SSH helper (no hardcoded hosts):
 
 ### 2. On the Fedora host: ADB + Waydroid
 
-Install `android-tools`, start a Waydroid session, then connect ADB (e.g. `waydroid adb connect`). You should see a device in `adb devices`.
+Install `android-tools`, start headless Weston + a Waydroid session (or enable the user systemd units below). Guest IP typically appears ~40s after `waydroid session start`. Authorize ADB (preflight) then `adb devices` should show `device`.
 
-### 3. Control HTTP API
-
-Run on a host that can talk to that ADB device (usually the Fedora box):
+### 3. Python package (driver + MCP)
 
 ```bash
-export CONTROL_HOST=0.0.0.0
+python3 -m pip install -e '.[dev]'
+python3 -m pytest
+```
+
+### 4. Control HTTP API
+
+```bash
+export CONTROL_HOST=127.0.0.1
 export CONTROL_PORT=8765
-# optional: export ADB_SERIAL=...
 python3 control/http_server.py
 ```
 
 | Method | Path | Notes |
-|--------|------|-------|
-| `GET` | `/health` | `{ ok, adb }` |
-| `GET` | `/frame` | PNG screenshot |
-| `GET` | `/actions` | Schema catalog + optional `recent` history |
-| `POST` | `/action` | Sync body matching `control/schema.json` |
+|--------|------|--------|
+| `GET` | `/health` | `{ ok, adb, reason? }` |
+| `GET` | `/frame` | PNG screenshot (`X-Frame-Width/Height` from PNG / `wm size`) |
+| `GET` | `/actions` | `{ actions: [{id, ts, op, ...}] }` |
+| `POST` | `/action` | Body matching `control/schema.json`; 400 on invalid input |
 
-CLI wrappers (same ops): [`control/adb_primitives.sh`](./control/adb_primitives.sh)
+CLI wrappers: [`control/adb_primitives.sh`](./control/adb_primitives.sh)
 
-### 4. Viewer UI
+### 5. MCP server
+
+```bash
+export WAYDROID_MCP_TOKEN=  # required for HTTP (fail closed)
+python3 -m mcp_server --transport streamable-http --host 127.0.0.1 --port 8766
+python3 -m mcp_server --transport stdio
+```
+
+See [`mcp_server/README.md`](./mcp_server/README.md). Live smoke: `python3 scripts/smoke_mcp.py`.
+
+### 6. Viewer UI
 
 ```bash
 cd ui
-cp .env.example .env   # set VITE_API_BASE=http://<control-host>:<port>
+cp .env.example .env   # VITE_API_BASE=http://localhost:8765
 npm install
 npm run dev
 ```
 
-Contract details: [`ui/docs/http-contract.md`](./ui/docs/http-contract.md)
+Contract: [`ui/docs/http-contract.md`](./ui/docs/http-contract.md)
 
-### 5. Agent loop
+### 7. Agent loop
 
 ```bash
 cd agent
@@ -88,7 +115,21 @@ npm install
 npm test && npm run build
 ```
 
-Point `HttpControlBackend` at your control base URL (env such as `CONTROL_BASE_URL`). See [`docs/agent-loop.md`](./docs/agent-loop.md) and [`agent/README.md`](./agent/README.md).
+Point `HttpControlBackend` at your control base URL (`CONTROL_BASE_URL`). See [`docs/agent-loop.md`](./docs/agent-loop.md).
+
+### 8. Helper APK (UI tree / UTF-8 / clipboard)
+
+```bash
+cd helper-apk
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Needs Android SDK 33. Documented in [`helper-apk/README.md`](./helper-apk/README.md). Preflight installs and enables the AccessibilityService when that APK path exists.
+
+### 9. Unattended headless (user systemd)
+
+See [`docs/ops-runbook.md`](./docs/ops-runbook.md). Units: Weston (headless + pixman) → session → preflight (ADB keys + helper) → control HTTP + MCP, plus keep-unfrozen + healthcheck.
 
 ## PoC (flag only)
 
@@ -108,6 +149,9 @@ Implementation lives under **`agent/src/poc/`** (`TicTacToePocPolicy`) and [`doc
 | Doc | Contents |
 |-----|----------|
 | [`docs/architecture.md`](./docs/architecture.md) | Layers + action schema |
+| [`docs/ops-runbook.md`](./docs/ops-runbook.md) | Headless boot, freeze, ADB unauthorized, units |
+| [`mcp_server/README.md`](./mcp_server/README.md) | FastMCP tools + auth |
+| [`helper-apk/README.md`](./helper-apk/README.md) | Companion AccessibilityService |
 | [`docs/community-survey.md`](./docs/community-survey.md) | Mobile GUI agents, scrcpy, GAPPS paths |
 | [`docs/agent-loop.md`](./docs/agent-loop.md) | Agent loop design |
 | [`docs/poc-tic-tac-toe.md`](./docs/poc-tic-tac-toe.md) | PoC policy notes |

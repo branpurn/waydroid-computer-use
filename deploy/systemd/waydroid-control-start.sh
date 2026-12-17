@@ -6,7 +6,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 CONTROL_SCRIPT="${CONTROL_SCRIPT:-$HOME/waydroid-computer-use/control/http_server.py}"
 ADB_CONNECT_TIMEOUT="${ADB_CONNECT_TIMEOUT:-15}"
-WAYDROID_IP_TIMEOUT="${WAYDROID_IP_TIMEOUT:-60}"
+WAYDROID_IP_TIMEOUT="${WAYDROID_IP_TIMEOUT:-90}"
 SERIAL="${ADB_SERIAL:-}"
 
 if [[ -z "$SERIAL" ]]; then
@@ -26,12 +26,11 @@ if [[ -z "$SERIAL" ]]; then
   exit 1
 fi
 
-# ADB may have restarted with the session; reconnect before launching control.
-timeout "$ADB_CONNECT_TIMEOUT" adb connect "$SERIAL" >/dev/null
-timeout "$ADB_CONNECT_TIMEOUT" adb -s "$SERIAL" wait-for-device
+timeout "$ADB_CONNECT_TIMEOUT" adb connect "$SERIAL" >/dev/null || true
+timeout "$ADB_CONNECT_TIMEOUT" adb -s "$SERIAL" wait-for-device || true
 
 export ADB_SERIAL="$SERIAL"
-export CONTROL_HOST="${CONTROL_HOST:-0.0.0.0}"
+export CONTROL_HOST="${CONTROL_HOST:-127.0.0.1}"
 export CONTROL_PORT="${CONTROL_PORT:-8765}"
 export WAYDROID_STATUS_CMD="${WAYDROID_STATUS_CMD:-waydroid status}"
 export ADB_HEALTH_TIMEOUT="${ADB_HEALTH_TIMEOUT:-5}"

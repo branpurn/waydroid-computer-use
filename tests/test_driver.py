@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import pytest
+
+from control.driver import (
+    AdbNotFound,
+    AdbState,
+    AdbUnauthorized,
+    DriverConfig,
+    DriverError,
+    HelperUnavailable,
+    WaydroidDriver,
+    encode_adb_text,
+    flatten_ui_nodes,
+    map_screenshot_coords,
+    png_dimensions,
+    resolve_key,
+)
+from tests.conftest import FakeHelper, FakeRunner, make_png
+
+
+def test_png_dimensions() -> None:
+    data = make_png(1080, 1888)
+    assert png_dimensions(data) == (1080, 1888)
+
+
+def test_map_screenshot_coords_scales_to_wm() -> None:
+    x, y = map_screenshot_coords(
+        100,
+        200,
+        image_width=540,
+        image_height=944,
+        wm_width=1080,
+        wm_height=1888,
+    )
+    assert (x, y) == (200, 400)
+
+
+def test_resolve_key_friendly_and_numeric() -> None:
+    assert resolve_key("HOME") == "3"
+    assert resolve_key("KEYCODE_BACK") == "4"
+    assert resolve_key(66) == "66"
+    assert resolve_key("enter") == "66"
+
+
+def test_encode_adb_text_spaces_and_rejects_unicode() -> None:
+    assert encode_adb_text("hello world") == "hello%sworld"
+    with pytest.raises(DriverError) as e:
+        encode_adb_text("café")
+    assert e.value.code == "unsafe_adb_text"
+
+
+def test_adb_state_unauthorized(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = "List of devices attached\n192.0.2.10:5555\tunauthorized\n"
+    fake_runner.get_state = "unauthorized\n"
+    drv = WaydroidDriver(
+        DriverConfig(serial="192.0.2.10:5555", freeze_path="/nope"),
+        runner=fake_runner,
+    )
+    assert drv.adb_state() is AdbState.UNAUTHORIZED
+    health = drv.health()
+    assert health.ok is False
+    assert health.reason == "adb_unauthorized"
+    with pytest.raises(AdbUnauthorized):
+        drv.require_device()
+
+
+def test_adb_state_offline_and_missing(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = "List of devices attached\n192.0.2.10:5555\toffline\n"
+    drv = WaydroidDriver(DriverConfig(serial="192.0.2.10:5555"), runner=fake_runner)
+    assert drv.adb_state() is AdbState.OFFLINE
+    fake_runner.missing_adb = True
+    assert drv.adb_state() is AdbState.ADB_NOT_FOUND
+
+
+def test_health_ok(driver: WaydroidDriver) -> None:
+    h = driver.health()
+    assert h.ok is True
+    assert h.adb == "device"
+
+
+def test_health_frozen_from_status(fake_runner: FakeRunner) -> None:
+    fake_runner.waydroid_status = "Session:\tRUNNING\nContainer:\tFROZEN\nIP address:\t192.0.2.10\n"
+    drv = WaydroidDriver(
+        DriverConfig(serial="192.0.2.10:5555", freeze_path="/nope"),
+        runner=fake_runner,
+    )
+    h = drv.health()
+    assert h.ok is False
+    assert h.reason == "container_frozen"
+
+
+def test_wm_size_prefers_physical(driver: WaydroidDriver) -> None:
+    assert driver.wm_size() == (1080, 1888)
+    assert driver.wm_density() == 180
+
+
+def test_wm_size_override(fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell(
+        "wm",
+        "size",
+        stdout="Physical size: 1080x1888\nOverride size: 720x1280\n",
+    )
+    drv = WaydroidDriver(DriverConfig(serial="192.0.2.10:5555"), runner=fake_runner)
+    assert drv.wm_size() == (720, 1280)
+
+
+def test_foreground_from_dumpsys(driver: WaydroidDriver) -> None:
+    fg = driver.foreground()
+    assert fg["package"] == "com.android.settings"
+    assert fg["activity"] == "com.android.settings.Settings"
+
+
+def test_screenshot_png(driver: WaydroidDriver) -> None:
+    shot = driver.screenshot()
+    assert shot.format == "png"
+    assert shot.data.startswith(b"\x89PNG")
+    assert shot.wm_width == 1080
+    assert shot.wm_height == 1888
+    assert shot.width == 1080
+    assert shot.height == 1888
+
+
+def test_scale_tap_uses_last_screenshot(driver: WaydroidDriver) -> None:
+    driver._last_screenshot = type(driver.screenshot())(
+        data=b"",
+        format="png",
+        mime="image/png",
+        width=540,
+        height=944,
+        wm_width=1080,
+        wm_height=1888,
+        density=180,
+        scale=0.5,
+    )
+    assert driver.scale_tap(10, 20) == (20, 40)
+
+
+def test_input_primitives_issue_adb(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell("input", "tap", "10", "20")
+    fake_runner.set_shell("input", "swipe", "1", "2", "3", "4", "300")
+    fake_runner.set_shell("input", "swipe", "5", "6", "5", "6", "700")
+    fake_runner.set_shell("input", "draganddrop", "1", "2", "3", "4", "400")
+    fake_runner.set_shell("input", "keyevent", "3")
+    fake_runner.set_shell("input", "keyevent", "--longpress", "4")
+    fake_runner.set_shell("input", "keyevent", "--doubletap", "3")
+    fake_runner.set_shell("input", "text", "hello%sworld")
+    assert driver.tap(10, 20)["ok"]
+    assert driver.swipe(1, 2, 3, 4)["duration_ms"] == 300
+    assert driver.long_press(5, 6, duration_ms=700)["duration_ms"] == 700
+    assert driver.drag(1, 2, 3, 4)["op"] == "drag"
+    assert driver.keyevent("HOME")["key"] == "3"
+    assert driver.keyevent("BACK", longpress=True)["longpress"] is True
+    assert driver.keyevent("HOME", doubletap=True)["doubletap"] is True
+    # helper is active so type_text uses helper
+    out = driver.type_text("hello world")
+    assert out["via"] == "helper"
+
+
+def test_type_text_falls_back_to_ascii_adb(fake_runner: FakeRunner) -> None:
+    helper = FakeHelper()
+    helper.fail = True
+    fake_runner.set_shell("input", "text", "hello%sworld")
+    drv = WaydroidDriver(
+        DriverConfig(serial="192.0.2.10:5555", freeze_path="/nope"),
+        runner=fake_runner,
+        helper_opener=helper,
+    )
+    out = drv.type_text("hello world")
+    assert out["via"] == "adb"
+    joined = [" ".join(c) for c in fake_runner.calls]
+    assert any("input text hello%sworld" in j for j in joined)
+
+
+def test_scroll_uses_wm_size(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell("input", "swipe", "540", "1510", "540", "377", "400")
+    out = driver.scroll("down", distance=0.6)
+    assert out["direction"] == "down"
+    assert out["op"] == "scroll"
+
+
+def test_list_and_lifecycle(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell("am", "force-stop", "com.android.vending")
+    fake_runner.set_shell(
+        "monkey",
+        "-p",
+        "com.android.vending",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "1",
+    )
+    fake_runner.set_shell(
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        "https://example.com",
+    )
+    apps = driver.list_apps(user_only=True)
+    assert "com.android.vending" in apps["packages"]
+    assert driver.launch_app("com.android.vending")["ok"]
+    assert driver.force_stop("com.android.vending")["ok"]
+    assert driver.open_url("https://example.com")["ok"]
+    assert driver.install_apk("/tmp/app.apk")["ok"]
+    assert driver.uninstall_app("com.example.app")["ok"]
+    log = driver.logcat(lines=10, tag="Test", level="I")
+    assert log["ok"]
+
+
+def test_guest_ip_and_recover_reconnect(driver: WaydroidDriver) -> None:
+    assert driver.guest_ip() == "192.0.2.10"
+    out = driver.recover("reconnect_adb")
+    assert out["action"] == "reconnect_adb"
+    assert out["serial"].endswith(":5555")
+
+
+def test_recover_rejects_unknown(driver: WaydroidDriver) -> None:
+    with pytest.raises(DriverError) as e:
+        driver.recover("explode")
+    assert e.value.code == "invalid_recover"
+
+
+def test_helper_ui_tree_and_tap_element(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell("input", "tap", "60", "50")
+    tree = driver.ui_tree()
+    assert tree["ok"] is True
+    nodes = flatten_ui_nodes(tree)
+    assert nodes[0]["text"] == "Play Store"
+    tapped = driver.tap_element(text="Play Store")
+    assert tapped["matched"]["cx"] == 60
+    clip = driver.clipboard_get()
+    assert clip["text"] == "clip"
+    assert driver.clipboard_set("new")["ok"]
+
+
+def test_ui_tree_helper_down_message(fake_runner: FakeRunner) -> None:
+    helper = FakeHelper()
+    helper.fail = True
+    drv = WaydroidDriver(
+        DriverConfig(serial="192.0.2.10:5555", freeze_path="/nope"),
+        runner=fake_runner,
+        helper_opener=helper,
+    )
+    with pytest.raises(HelperUnavailable) as e:
+        drv.ui_tree()
+    assert "helper APK" in str(e.value).lower() or "not reachable" in str(e.value).lower()
+
+
+def test_unauthorized_blocks_screencap(fake_runner: FakeRunner) -> None:
+    fake_runner.devices_text = "List of devices attached\n192.0.2.10:5555\tunauthorized\n"
+    fake_runner.get_state = "unauthorized\n"
+    drv = WaydroidDriver(DriverConfig(serial="192.0.2.10:5555"), runner=fake_runner)
+    with pytest.raises(AdbUnauthorized):
+        drv.screenshot()
+
+
+def test_adb_not_found_on_run(fake_runner: FakeRunner) -> None:
+    fake_runner.missing_adb = True
+    drv = WaydroidDriver(DriverConfig(serial="x"), runner=fake_runner)
+    with pytest.raises(AdbNotFound):
+        drv.run_adb("get-state")
