@@ -34,7 +34,7 @@ Weston `--width/--height` is **not** the tap coordinate space. Use `adb shell wm
 
 **Symptom:** Guest IP is up, `adb connect <ip>:5555` shows `unauthorized`. `ro.adb.secure=1` and `auto_adb = False`.
 
-**Fix:** Idempotently append host `~/.android/adbkey.pub` to guest `/data/misc/adb/adb_keys`, `chown root:shell`, `chmod 0640`, restart `adbd`, reconnect. `waydroid-preflight.sh` does this via `sudo -n waydroid shell`. Keep keys off git.
+**Fix:** Idempotently append host `~/.android/adbkey.pub` to guest `/data/misc/adb/adb_keys`, `chown root:shell`, `chmod 0640`, restart `adbd`, reconnect. `waydroid-preflight.sh` does this via `sudo -n waydroid shell -- …` (`--` is required on Waydroid 1.6.3 so `sh -c` is not parsed as CLI flags). The CLI may still exit 1 on Fedora 44 even when the guest command succeeded; preflight uses `|| true` and verifies via `adb get-state`. Keep keys off git.
 
 ### E) No UI tree / Unicode typing
 

@@ -1,15 +1,20 @@
 package dev.purnell.waydroidhelper
 
 import android.accessibilityservice.AccessibilityService
-import android.content.ClipboardManager
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class HelperService : AccessibilityService() {
     private var server: LoopbackServer? = null
@@ -176,10 +181,61 @@ class HelperService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Read the clipboard. Direct [ClipboardManager.getPrimaryClip] is tried first
+     * (works when we already have focus). Android 10+ otherwise denies background
+     * reads — AccessibilityService is **not** exempt — so we launch
+     * [ClipboardReadActivity] using the service's background-activity-start
+     * exemption and wait off the main thread (the Activity needs it to gain focus).
+     */
     private fun clipboardGet(): JSONObject {
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
-        return JSONObject().put("ok", true).put("text", text)
+        val launch = ClipboardLaunch()
+        val started = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip
+                val itemCount = clip?.itemCount ?: 0
+                val first = if (clip != null && itemCount > 0) {
+                    clip.getItemAt(0).coerceToText(this@HelperService)?.toString()
+                } else {
+                    null
+                }
+                val immediate = ClipboardText.immediateOrNull(itemCount, first)
+                if (immediate != null) {
+                    launch.immediate = immediate
+                } else {
+                    val req = ClipboardReadGate.arm()
+                    launch.request = req
+                    val intent = Intent(this@HelperService, ClipboardReadActivity::class.java)
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    startActivity(intent)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "clipboard launch", e)
+            } finally {
+                started.countDown()
+            }
+        }
+        if (!started.await(ClipboardReadGate.TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            launch.request?.let { ClipboardReadGate.disarm(it) }
+            return JSONObject().put("ok", true).put("text", "")
+        }
+        val immediate = launch.immediate
+        if (immediate != null) {
+            return JSONObject().put("ok", true).put("text", immediate)
+        }
+        val req = launch.request ?: return JSONObject().put("ok", true).put("text", "")
+        val ok = req.await(ClipboardReadGate.TIMEOUT_MS)
+        if (!ok) {
+            ClipboardReadGate.disarm(req)
+        }
+        return JSONObject().put("ok", true).put("text", req.text)
+    }
+
+    private class ClipboardLaunch {
+        var immediate: String? = null
+        var request: ClipboardReadRequest? = null
     }
 
     private fun clipboardSet(raw: String): Pair<Int, String> {

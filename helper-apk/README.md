@@ -11,7 +11,7 @@ Companion AccessibilityService (`dev.purnell.waydroidhelper`) that exposes a **l
 | GET | `/health` | Service up + whether `rootInActiveWindow` is present |
 | GET | `/ui-tree?interactive_only=true\|false` | Compact node list: index, text, contentDesc, resourceId, class, clickable, editable, scrollable, checked, bounds, center `[cx,cy]` |
 | POST | `/type` | JSON `{text, clear?, submit?}` → `ACTION_SET_TEXT` on the focused/editable node |
-| GET | `/clipboard` | `ClipboardManager` read |
+| GET | `/clipboard` | `ClipboardManager` read (falls back to a focused translucent Activity on Android 10+ background denial) |
 | POST | `/clipboard` | JSON `{text}` write |
 
 ## Build

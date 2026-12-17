@@ -182,6 +182,16 @@ def test_health_and_unauthorized_via_mcp(driver: WaydroidDriver, fake_runner: Fa
     body = _as_dict(_call(mcp, "health"))
     assert body.get("ok") is True
     assert body.get("adb") == "device"
+    assert body.get("serial") == "192.0.2.10:5555"
+
+
+def test_health_autodetects_serial_via_mcp(fake_runner: FakeRunner) -> None:
+    drv = WaydroidDriver(DriverConfig(serial="", freeze_path="/nope"), runner=fake_runner)
+    mcp = create_mcp(drv)
+    body = _as_dict(_call(mcp, "health"))
+    assert body.get("serial") == "192.0.2.10:5555"
+    state = _as_dict(_call(mcp, "device_state"))
+    assert state.get("serial") == "192.0.2.10:5555"
 
     fake_runner.devices_text = "List of devices attached\n192.0.2.10:5555\tunauthorized\n"
     fake_runner.get_state = "unauthorized\n"
@@ -240,6 +250,8 @@ def test_mutating_tools_and_helper(driver: WaydroidDriver, fake_runner: FakeRunn
     assert typed.get("ok") is True
     clip = _as_dict(_call(mcp, "clipboard_get"))
     assert clip.get("text") == "clip"
+    assert _as_dict(_call(mcp, "clipboard_set", {"text": "from-mcp"}))["ok"] is True
+    assert _as_dict(_call(mcp, "clipboard_get")).get("text") == "from-mcp"
     rec = _as_dict(_call(mcp, "recover", {"action": "unfreeze"}))
     assert rec.get("action") == "unfreeze"
 

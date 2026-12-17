@@ -438,6 +438,14 @@ class WaydroidDriver:
             return None
         return ip
 
+    @property
+    def serial(self) -> str | None:
+        """Configured `ADB_SERIAL`, or the first `device`-state serial from `adb devices`."""
+        configured = (self.config.serial or "").strip()
+        if configured:
+            return configured
+        return self._serial_from_adb_devices()
+
     def parse_adb_devices(self, text: str) -> list[tuple[str, str]]:
         rows: list[tuple[str, str]] = []
         for line in text.splitlines():
@@ -448,6 +456,21 @@ class WaydroidDriver:
             if len(parts) >= 2:
                 rows.append((parts[0], parts[1]))
         return rows
+
+    def _serial_from_adb_devices(self) -> str | None:
+        try:
+            devices = self._run(
+                [self.config.adb, "devices"],
+                timeout=self.config.health_timeout,
+                check=False,
+            )
+        except (AdbNotFound, FileNotFoundError, AdbTimeout):
+            return None
+        rows = self.parse_adb_devices(self._decode(devices.stdout) + self._decode(devices.stderr))
+        for sid, state in rows:
+            if self._map_state(state) is AdbState.DEVICE:
+                return sid
+        return None
 
     def adb_state(self) -> AdbState:
         try:
@@ -632,7 +655,7 @@ class WaydroidDriver:
         except AdbNotFound:
             return Health(ok=False, adb=AdbState.ADB_NOT_FOUND.value, error="adb_not_found")
 
-        serial = self.config.serial or None
+        serial = self.serial
         base_kw: dict[str, Any] = {
             "adb": state.value,
             "serial": serial,
