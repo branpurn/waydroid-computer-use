@@ -256,6 +256,30 @@ def test_mutating_tools_and_helper(driver: WaydroidDriver, fake_runner: FakeRunn
     assert rec.get("action") == "unfreeze"
 
 
+def test_launch_app_package_only_via_mcp(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "com.android.settings",
+        stdout=(
+            "priority=0 preferredOrder=0 userId=0 match=0x108000\n"
+            "com.android.settings/.Settings\n"
+        ),
+    )
+    fake_runner.set_shell("am", "start", "-n", "com.android.settings/.Settings")
+    mcp = create_mcp(driver)
+    body = _as_dict(_call(mcp, "launch_app", {"package": "com.android.settings"}))
+    assert body.get("ok") is True
+    joined = [" ".join(c) for c in fake_runner.calls]
+    assert any("cmd package resolve-activity" in j for j in joined)
+    assert any("am start -n com.android.settings/.Settings" in j for j in joined)
+    assert not any("monkey" in j for j in joined)
+
+
 def test_ui_tree_helper_missing_message(fake_runner: FakeRunner) -> None:
     helper = FakeHelper()
     helper.fail = True

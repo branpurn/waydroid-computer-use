@@ -13,6 +13,7 @@ from control.driver import (
     encode_adb_text,
     flatten_ui_nodes,
     map_screenshot_coords,
+    parse_launcher_component,
     png_dimensions,
     resolve_key,
 )
@@ -229,16 +230,171 @@ def test_scroll_uses_wm_size(driver: WaydroidDriver, fake_runner: FakeRunner) ->
     assert out["op"] == "scroll"
 
 
+def test_parse_launcher_component() -> None:
+    brief = (
+        "priority=0 preferredOrder=0 userId=0 match=0x108000 specificIndex=-1 isDefault=true\n"
+        "com.android.settings/.Settings\n"
+    )
+    assert parse_launcher_component(brief) == "com.android.settings/.Settings"
+    assert parse_launcher_component("No activity found\n") is None
+    assert parse_launcher_component("") is None
+    assert parse_launcher_component("  \nfoo\n") is None
+    last_wins = "pkg/.First\npriority=0\npkg/.Second\n"
+    assert parse_launcher_component(last_wins) == "pkg/.Second"
+
+
+def _shell_args(fake_runner: FakeRunner) -> list[str]:
+    out: list[str] = []
+    for argv in fake_runner.calls:
+        if "shell" in argv:
+            i = argv.index("shell")
+            out.append(" ".join(argv[i + 1 :]))
+    return out
+
+
+def test_launch_app_package_only_via_resolve_activity(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    fake_runner.set_shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "com.android.settings",
+        stdout=(
+            "priority=0 preferredOrder=0 userId=0 match=0x108000 specificIndex=-1 isDefault=true\n"
+            "com.android.settings/.Settings\n"
+        ),
+    )
+    fake_runner.set_shell("am", "start", "-n", "com.android.settings/.Settings")
+    out = driver.launch_app("com.android.settings")
+    assert out["ok"] is True
+    assert out["package"] == "com.android.settings"
+    shells = _shell_args(fake_runner)
+    assert any(
+        s.startswith(
+            "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "
+            "com.android.settings"
+        )
+        for s in shells
+    )
+    assert any(s == "am start -n com.android.settings/.Settings" for s in shells)
+    assert not any("monkey" in s for s in shells)
+
+
+def test_launch_app_falls_back_to_am_start_main_when_resolve_fails(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    fake_runner.set_shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "com.android.settings",
+        stderr="Error: failed\n",
+        returncode=251,
+    )
+    fake_runner.set_shell(
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "-p",
+        "com.android.settings",
+    )
+    assert driver.launch_app("com.android.settings")["ok"]
+    shells = _shell_args(fake_runner)
+    assert any(
+        s == (
+            "am start -a android.intent.action.MAIN "
+            "-c android.intent.category.LAUNCHER -p com.android.settings"
+        )
+        for s in shells
+    )
+    assert not any("monkey" in s for s in shells)
+    assert not any("am start -n " in s for s in shells)
+
+
+def test_launch_app_falls_back_when_resolve_returns_no_component(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    fake_runner.set_shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "com.missing.app",
+        stdout="No activity found\n",
+    )
+    fake_runner.set_shell(
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.MAIN",
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "-p",
+        "com.missing.app",
+    )
+    assert driver.launch_app("com.missing.app")["ok"]
+    shells = _shell_args(fake_runner)
+    assert any(
+        s == (
+            "am start -a android.intent.action.MAIN "
+            "-c android.intent.category.LAUNCHER -p com.missing.app"
+        )
+        for s in shells
+    )
+    assert not any("monkey" in s for s in shells)
+
+
+def test_launch_app_explicit_activity(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
+    fake_runner.set_shell("am", "start", "-n", "com.android.settings/.Settings")
+    out = driver.launch_app("com.android.settings", activity=".Settings")
+    assert out["ok"] is True
+    assert out["activity"] == ".Settings"
+    shells = _shell_args(fake_runner)
+    assert any(s == "am start -n com.android.settings/.Settings" for s in shells)
+    assert not any("resolve-activity" in s for s in shells)
+    assert not any("monkey" in s for s in shells)
+
+    fake_runner.calls.clear()
+    fake_runner.set_shell(
+        "am", "start", "-n", "com.android.settings/com.android.settings.Settings"
+    )
+    out = driver.launch_app(
+        "com.android.settings",
+        activity="com.android.settings/com.android.settings.Settings",
+    )
+    assert out["ok"] is True
+    shells = _shell_args(fake_runner)
+    assert any(
+        s == "am start -n com.android.settings/com.android.settings.Settings" for s in shells
+    )
+    assert not any("monkey" in s for s in shells)
+
+
 def test_list_and_lifecycle(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:
     fake_runner.set_shell("am", "force-stop", "com.android.vending")
     fake_runner.set_shell(
-        "monkey",
-        "-p",
-        "com.android.vending",
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
         "-c",
         "android.intent.category.LAUNCHER",
-        "1",
+        "com.android.vending",
+        stdout="com.android.vending/.AssetBrowserActivity\n",
     )
+    fake_runner.set_shell("am", "start", "-n", "com.android.vending/.AssetBrowserActivity")
     fake_runner.set_shell(
         "am",
         "start",
@@ -256,6 +412,7 @@ def test_list_and_lifecycle(driver: WaydroidDriver, fake_runner: FakeRunner) -> 
     assert driver.uninstall_app("com.example.app")["ok"]
     log = driver.logcat(lines=10, tag="Test", level="I")
     assert log["ok"]
+    assert not any("monkey" in s for s in _shell_args(fake_runner))
 
 
 def test_guest_ip_and_recover_reconnect(driver: WaydroidDriver) -> None:
