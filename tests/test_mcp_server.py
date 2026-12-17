@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from typing import Any
 
 import pytest
 
-from control.driver import WaydroidDriver
+from control.driver import (
+    DriverConfig,
+    SCREENSHOT_SSE_EVENT_LIMIT,
+    SCREENSHOT_SSE_MAX_RAW_BYTES,
+    WaydroidDriver,
+)
 from mcp_server.auth import (
     AuthConfigError,
     BearerAuthMiddleware,
@@ -14,8 +20,7 @@ from mcp_server.auth import (
     resolve_http_token,
 )
 from mcp_server.server import create_mcp, wrap_http_app
-from control.driver import DriverConfig
-from tests.conftest import FakeHelper, FakeRunner
+from tests.conftest import FakeHelper, FakeProc, FakeRunner, make_noise_png
 
 
 EXPECTED_TOOLS = {
@@ -202,37 +207,120 @@ def test_health_autodetects_serial_via_mcp(fake_runner: FakeRunner) -> None:
     assert body.get("reason") == "adb_unauthorized" or body.get("error") == "adb_unauthorized"
 
 
+def _screenshot_parts(result: Any) -> tuple[bytes, str, dict[str, Any]]:
+    blob = list(result.content) if hasattr(result, "content") else result
+    seq = blob if isinstance(blob, list) else [blob]
+    image_bytes = b""
+    mime = ""
+    meta: dict[str, Any] = {}
+    images = 0
+    for item in seq:
+        name = item.__class__.__name__
+        itype = getattr(item, "type", None)
+        if itype == "image" or name in {"Image", "ImageContent"}:
+            images += 1
+            mime = (
+                getattr(item, "mimeType", None)
+                or getattr(item, "mime_type", None)
+                or mime
+            )
+            data = getattr(item, "data", None)
+            if isinstance(data, bytes) and data:
+                image_bytes = data
+            elif isinstance(data, str) and data:
+                pad = "=" * ((4 - len(data) % 4) % 4)
+                image_bytes = base64.b64decode(data + pad)
+            fmt = getattr(item, "format", None)
+            if fmt and not mime:
+                mime = f"image/{fmt}"
+        text = item if isinstance(item, str) else getattr(item, "text", None)
+        if isinstance(text, str):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and (
+                "mime" in parsed or "format" in parsed or "width" in parsed
+            ):
+                meta = parsed
+    if not mime and meta:
+        mime = str(meta.get("mime") or "")
+        if not mime and meta.get("format"):
+            mime = f"image/{meta['format']}"
+    if images == 0 and not image_bytes and not meta:
+        raise AssertionError(f"screenshot tool returned no image/metadata: {result!r}")
+    return image_bytes, mime, meta
+
+
+def _estimate_sse_event_bytes(image_bytes: bytes, mime: str, meta: dict[str, Any]) -> int:
+    """Conservative JSON-RPC Streamable HTTP SSE event size for an MCP image result."""
+    b64 = base64.standard_b64encode(image_bytes).decode("ascii")
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "content": [
+                {"type": "image", "data": b64, "mimeType": mime or "image/jpeg"},
+                {"type": "text", "text": json.dumps(meta, separators=(",", ":"))},
+            ]
+        },
+    }
+    data = json.dumps(payload, separators=(",", ":"))
+    event = f"event: message\ndata: {data}\n\n"
+    return len(event.encode("utf-8"))
+
+
 def test_screenshot_returns_image_and_metadata(driver: WaydroidDriver) -> None:
     mcp = create_mcp(driver)
     result = _call(mcp, "screenshot", {"format": "png"})
-    blob = result
-    if hasattr(result, "content"):
-        blob = list(result.content)
-    assert blob, result
-    texts = []
-    images = 0
-    seq = blob if isinstance(blob, list) else [blob]
-    for item in seq:
-        if getattr(item, "type", None) == "image" or item.__class__.__name__ in {"Image", "ImageContent"}:
-            images += 1
-        text = getattr(item, "text", None)
-        if isinstance(item, str):
-            texts.append(item)
-        elif isinstance(text, str):
-            texts.append(text)
-        elif item.__class__.__name__ == "Image":
-            images += 1
-    meta = {}
-    for t in texts:
-        try:
-            meta = json.loads(t)
-        except json.JSONDecodeError:
-            continue
-    assert images >= 1 or meta.get("format") == "png"
-    if meta:
-        assert meta["wm_width"] == 1080
-        assert meta["wm_height"] == 1888
-        assert meta["width"] == 1080
+    raw, mime, meta = _screenshot_parts(result)
+    assert raw or meta.get("format") == "png" or mime.startswith("image/")
+    assert meta["wm_width"] == 1080
+    assert meta["wm_height"] == 1888
+    # MCP default max_width=720 still applies when only format is overridden.
+    assert meta["width"] == 720
+    assert meta["height"] == 1259
+    full = _screenshot_parts(_call(mcp, "screenshot", {"format": "png", "max_width": None}))
+    assert full[2]["width"] == 1080
+    assert full[2]["format"] == "png"
+
+
+def test_mcp_screenshot_default_stays_under_sse_limit(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    noise = make_noise_png(800, 800)
+    assert len(noise) > 1_000_000
+    fake_runner.exec_out["screencap -p"] = FakeProc(noise)
+    mcp = create_mcp(driver)
+    raw, mime, meta = _screenshot_parts(_call(mcp, "screenshot"))
+    assert len(raw) <= SCREENSHOT_SSE_MAX_RAW_BYTES
+    assert (mime or meta.get("mime")) == "image/jpeg"
+    assert meta.get("format") == "jpeg"
+    assert meta.get("width", 0) > 0
+    assert meta.get("height", 0) > 0
+    assert meta["bytes"] == len(raw)
+    sse = _estimate_sse_event_bytes(raw, mime or meta.get("mime", ""), meta)
+    assert sse < SCREENSHOT_SSE_EVENT_LIMIT
+
+
+def test_mcp_screenshot_png_request_stays_under_sse_limit(
+    driver: WaydroidDriver, fake_runner: FakeRunner
+) -> None:
+    noise = make_noise_png(800, 800)
+    assert len(noise) > 1_000_000
+    fake_runner.exec_out["screencap -p"] = FakeProc(noise)
+    mcp = create_mcp(driver)
+    raw, mime, meta = _screenshot_parts(
+        _call(mcp, "screenshot", {"format": "png", "max_width": None})
+    )
+    assert len(raw) <= SCREENSHOT_SSE_MAX_RAW_BYTES
+    assert (mime or meta.get("mime")) == "image/jpeg"
+    assert meta.get("format") == "jpeg"
+    assert meta.get("width", 0) > 0
+    assert meta.get("height", 0) > 0
+    assert meta["bytes"] == len(raw)
+    sse = _estimate_sse_event_bytes(raw, mime or meta.get("mime", ""), meta)
+    assert sse < SCREENSHOT_SSE_EVENT_LIMIT
 
 
 def test_mutating_tools_and_helper(driver: WaydroidDriver, fake_runner: FakeRunner) -> None:

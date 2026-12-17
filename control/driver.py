@@ -81,6 +81,13 @@ Completed = subprocess.CompletedProcess[bytes]
 Runner = Callable[..., Completed]
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# mcp 2.3.0 Streamable HTTP SSE events are capped at 1_048_576 bytes.
+# Base64 inflates ~4/3 plus JSON-RPC/SSE envelope, so keep encoded image
+# bytes strictly under this raw ceiling for any MCP screenshot.
+SCREENSHOT_SSE_EVENT_LIMIT = 1_048_576
+SCREENSHOT_SSE_MAX_RAW_BYTES = 650_000
+SCREENSHOT_MIN_ENCODE_WIDTH = 160
+DEFAULT_JPEG_QUALITY = 80
 DEFAULT_FREEZE_PATH = "/sys/fs/cgroup/lxc.payload.waydroid/cgroup.freeze"
 HELPER_PACKAGE = "dev.purnell.waydroidhelper"
 HELPER_SERVICE = "dev.purnell.waydroidhelper/.HelperService"
@@ -284,6 +291,126 @@ def png_dimensions(data: bytes) -> tuple[int, int] | None:
     return int(width), int(height)
 
 
+def _pil_resample() -> int:
+    resampling = getattr(PILImage, "Resampling", None)
+    if resampling is not None:
+        return int(resampling.LANCZOS)
+    return int(getattr(PILImage, "LANCZOS", 1))
+
+
+def _pil_resize_width(im: Any, width: int) -> Any:
+    if width <= 0 or im.width <= width:
+        return im
+    scale = width / float(im.width)
+    new_h = max(1, int(round(im.height * scale)))
+    return im.resize((int(width), new_h), _pil_resample())
+
+
+def _encode_pil(im: Any, *, fmt: str, quality: int) -> bytes:
+    from io import BytesIO
+
+    buf = BytesIO()
+    if fmt == "jpeg":
+        if im.mode not in {"RGB", "L"}:
+            im = im.convert("RGB")
+        im.save(buf, format="JPEG", quality=max(1, min(95, int(quality))))
+    else:
+        im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _jpeg_quality_ladder(start: int | None) -> list[int]:
+    q0 = DEFAULT_JPEG_QUALITY if start is None else max(1, min(95, int(start)))
+    out: list[int] = []
+    for q in (q0, 80, 70, 60, 50, 40, 30, 20, 15, 10):
+        q = max(1, min(95, int(q)))
+        if q not in out:
+            out.append(q)
+    return out
+
+
+def encode_screenshot(
+    raw_png: bytes,
+    *,
+    format: str = "png",
+    max_width: int | None = None,
+    quality: int | None = None,
+    max_bytes: int | None = None,
+) -> tuple[bytes, str, str, int, int]:
+    """Encode a screencap PNG, optionally fitting under ``max_bytes``.
+
+    Returns ``(data, format, mime, width, height)``. When ``max_bytes`` is set
+    and the encoded payload exceeds it, the image is re-encoded as JPEG and
+    quality / width are stepped down until it fits. That keeps MCP Streamable
+    HTTP SSE events under 1 MiB after base64 + JSON-RPC framing.
+    """
+    dims = png_dimensions(raw_png) or (0, 0)
+    fmt = format.lower().strip()
+    if fmt == "jpg":
+        fmt = "jpeg"
+    if fmt not in {"png", "jpeg"}:
+        raise DriverError("format must be png or jpeg", code="invalid_format")
+    if max_width is not None and max_width <= 0:
+        max_width = None
+
+    need_resize = max_width is not None and dims[0] > 0 and dims[0] > max_width
+    need_jpeg = fmt == "jpeg"
+    over_ceiling = max_bytes is not None and len(raw_png) > max_bytes
+
+    if fmt == "png" and not need_resize and not over_ceiling:
+        w, h = dims
+        return raw_png, "png", "image/png", w, h
+
+    if not _HAVE_PIL:
+        w, h = dims
+        if (need_jpeg or over_ceiling) and max_bytes is not None and len(raw_png) > max_bytes:
+            raise DriverError(
+                "screenshot exceeds size ceiling and Pillow is not installed",
+                code="screenshot_too_large",
+            )
+        # Graceful fallback: keep PNG rather than failing the capture.
+        return raw_png, "png", "image/png", w, h
+
+    from io import BytesIO
+
+    im = PILImage.open(BytesIO(raw_png))
+    im.load()
+    if im.mode not in {"RGB", "L"}:
+        im = im.convert("RGB")
+    if need_resize and max_width is not None:
+        im = _pil_resize_width(im, max_width)
+
+    out_fmt = "jpeg" if need_jpeg else "png"
+    q = DEFAULT_JPEG_QUALITY if quality is None else max(1, min(95, int(quality)))
+    data = _encode_pil(im, fmt=out_fmt, quality=q)
+    if max_bytes is None or len(data) <= max_bytes:
+        mime = "image/jpeg" if out_fmt == "jpeg" else "image/png"
+        return data, out_fmt, mime, int(im.size[0]), int(im.size[1])
+
+    last = data
+    work = im
+    width = im.width
+    while width >= SCREENSHOT_MIN_ENCODE_WIDTH:
+        work = im if im.width == width else _pil_resize_width(im, width)
+        for step_q in _jpeg_quality_ladder(quality):
+            last = _encode_pil(work, fmt="jpeg", quality=step_q)
+            if len(last) <= max_bytes:
+                return last, "jpeg", "image/jpeg", int(work.size[0]), int(work.size[1])
+        next_w = max(SCREENSHOT_MIN_ENCODE_WIDTH, int(width * 0.8))
+        if next_w >= width:
+            break
+        width = next_w
+
+    w = min(SCREENSHOT_MIN_ENCODE_WIDTH, im.width)
+    work = _pil_resize_width(im, w) if im.width > w else im
+    last = _encode_pil(work, fmt="jpeg", quality=10)
+    while max_bytes is not None and len(last) > max_bytes and w > 32:
+        w = max(32, int(w * 0.7))
+        work = _pil_resize_width(im, w)
+        last = _encode_pil(work, fmt="jpeg", quality=10)
+    return last, "jpeg", "image/jpeg", int(work.size[0]), int(work.size[1])
+
+
 def encode_adb_text(text: str) -> str:
     """Encode text for `adb shell input text` (ASCII-safe subset only)."""
     if _ADB_UNSAFE.search(text):
@@ -370,6 +497,30 @@ def flatten_ui_nodes(tree: Any) -> list[dict[str, Any]]:
 
     walk(tree)
     return nodes
+
+
+def match_ui_nodes(
+    nodes: list[dict[str, Any]],
+    *,
+    text: str | None = None,
+    content_desc: str | None = None,
+    resource_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return nodes whose text / content-desc / resource-id contain the given substrings."""
+    matches: list[dict[str, Any]] = []
+    for node in nodes:
+        if text is not None and text not in str(node.get("text") or ""):
+            continue
+        if content_desc is not None and content_desc not in str(
+            node.get("contentDesc") or node.get("content_desc") or ""
+        ):
+            continue
+        if resource_id is not None and resource_id not in str(
+            node.get("resourceId") or node.get("resource_id") or ""
+        ):
+            continue
+        matches.append(node)
+    return matches
 
 
 class WaydroidDriver:
@@ -762,6 +913,7 @@ class WaydroidDriver:
         format: str = "png",
         max_width: int | None = None,
         quality: int | None = None,
+        max_bytes: int | None = None,
     ) -> Screenshot:
         fmt = format.lower().strip()
         if fmt not in {"png", "jpeg", "jpg"}:
@@ -780,38 +932,13 @@ class WaydroidDriver:
         except DriverError:
             density = 0
 
-        img_w, img_h = dims
-        data = raw
-        mime = "image/png"
-        out_fmt = "png"
-        scale = 1.0
-
-        need_resize = max_width is not None and img_w > 0 and img_w > max_width
-        need_jpeg = fmt == "jpeg"
-        if (need_resize or need_jpeg) and _HAVE_PIL:
-            from io import BytesIO
-
-            im = PILImage.open(BytesIO(raw))
-            if im.mode not in {"RGB", "L"}:
-                im = im.convert("RGB")
-            if need_resize and max_width is not None:
-                scale = max_width / float(im.width)
-                new_h = max(1, int(round(im.height * scale)))
-                im = im.resize((max_width, new_h))
-            buf = BytesIO()
-            if need_jpeg:
-                q = 80 if quality is None else int(quality)
-                im.save(buf, format="JPEG", quality=max(1, min(95, q)))
-                mime = "image/jpeg"
-                out_fmt = "jpeg"
-            else:
-                im.save(buf, format="PNG")
-            data = buf.getvalue()
-            img_w, img_h = im.size
-        elif need_jpeg and not _HAVE_PIL:
-            # Graceful fallback: keep PNG rather than failing the capture.
-            out_fmt = "png"
-            mime = "image/png"
+        data, out_fmt, mime, img_w, img_h = encode_screenshot(
+            raw,
+            format=fmt,
+            max_width=max_width,
+            quality=quality,
+            max_bytes=max_bytes,
+        )
 
         shot = Screenshot(
             data=data,
@@ -1299,21 +1426,25 @@ class WaydroidDriver:
                 "tap_element requires text, content_desc, or resource_id",
                 code="missing_field",
             )
+        # Prefer clickable/interactive nodes (fast). Labels like Settings'
+        # text="Search" often live on a non-clickable TextView inside a
+        # clickable parent — fall back to the full tree so tapping the
+        # matched node's center still hits the enclosing container.
         tree = self.ui_tree(interactive_only=True)
-        nodes = flatten_ui_nodes(tree)
-        matches: list[dict[str, Any]] = []
-        for node in nodes:
-            if text is not None and text not in str(node.get("text") or ""):
-                continue
-            if content_desc is not None and content_desc not in str(
-                node.get("contentDesc") or node.get("content_desc") or ""
-            ):
-                continue
-            if resource_id is not None and resource_id not in str(
-                node.get("resourceId") or node.get("resource_id") or ""
-            ):
-                continue
-            matches.append(node)
+        matches = match_ui_nodes(
+            flatten_ui_nodes(tree),
+            text=text,
+            content_desc=content_desc,
+            resource_id=resource_id,
+        )
+        if not matches:
+            tree = self.ui_tree(interactive_only=False)
+            matches = match_ui_nodes(
+                flatten_ui_nodes(tree),
+                text=text,
+                content_desc=content_desc,
+                resource_id=resource_id,
+            )
         if not matches:
             raise DriverError("no matching UI element", code="element_not_found")
         if index < 0 or index >= len(matches):
