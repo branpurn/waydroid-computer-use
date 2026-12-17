@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Waydroid Helper</string>
+    <string name="accessibility_description">Loopback HTTP helper for Waydroid computer-use: UI tree, UTF-8 typing, clipboard. Listens only on 127.0.0.1 and is reached from the host via adb forward.</string>
+    <string name="status">Waydroid helper. Enable this Accessibility Service, then the host will reach 127.0.0.1:8768 via adb forward.</string>
+</resources>

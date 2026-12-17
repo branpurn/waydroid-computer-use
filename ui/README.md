@@ -24,7 +24,7 @@ npm run preview  # serve dist/
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `VITE_API_BASE` | No | Preferred API base URL (no trailing slash). Default: `http://localhost:8787` |
+| `VITE_API_BASE` | No | Preferred API base URL (no trailing slash). Default: `http://localhost:8765` |
 | `VITE_API_BASE_URL` | No | Alias for `VITE_API_BASE` |
 
 Copy `.env.example` to `.env` if desired:

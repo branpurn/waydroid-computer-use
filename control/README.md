@@ -2,25 +2,27 @@
 
 Reliable, scriptable actions against the Waydroid Android UI.
 
-## HTTP API (preferred)
+Shared driver: [`driver.py`](./driver.py) (ADB + optional helper APK). HTTP and MCP both call it.
 
-Run on the Fedora/Waydroid host (or any host with `adb` to the device):
+## HTTP API
 
 ```bash
-export CONTROL_HOST=0.0.0.0
+export CONTROL_HOST=127.0.0.1
 export CONTROL_PORT=8765
-# optional: ADB_SERIAL=192.0.2.10:5555
+# optional: ADB_SERIAL=...
 python3 control/http_server.py
 ```
 
 | Method | Path | Notes |
-|--------|------|-------|
-| GET | `/health` | `{ok, adb}` |
-| GET | `/frame` | `image/png` |
-| GET | `/actions` | schema examples |
-| POST | `/action` | body = `schema.json` envelope; sync |
+|--------|------|--------|
+| GET | `/health` | `{ok, adb, reason?}` — deep probe; `adb_unauthorized` / `container_frozen` |
+| GET | `/frame` | `image/png` plus `X-Frame-Width/Height/Ts` from PNG / `wm size` |
+| GET | `/actions` | `{actions:[{id,ts,op,...}], catalog}` — viewer action log |
+| POST | `/action` | body = `schema.json`; 400 on invalid coords/text/ops |
 
-CORS default `*`; override with `CONTROL_CORS`.
+Bind defaults to loopback. CORS default `*`; override with `CONTROL_CORS`.
+
+Coordinates are **`wm size` / PNG pixels**, never Weston `--width/--height`.
 
 ## CLI
 

@@ -1,0 +1,17 @@
+[Unit]
+Description=Headless Weston compositor for Waydroid
+After=default.target
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=WAYLAND_DISPLAY=wayland-waydroid
+Environment=WESTON_WIDTH=1080
+Environment=WESTON_HEIGHT=1920
+EnvironmentFile=-%h/.config/waydroid-computer-use.env
+ExecStart=%h/bin/waydroid-weston-start.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

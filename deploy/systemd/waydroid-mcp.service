@@ -1,0 +1,18 @@
+[Unit]
+Description=Waydroid computer-use MCP server (Streamable HTTP)
+After=waydroid-preflight.service waydroid-control.service
+Wants=waydroid-preflight.service
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=WAYDROID_MCP_HOST=127.0.0.1
+Environment=WAYDROID_MCP_PORT=8766
+EnvironmentFile=-%h/.config/waydroid-computer-use.env
+ExecStart=%h/bin/waydroid-mcp-start.sh
+Restart=always
+RestartSec=5
+TimeoutStartSec=60
+
+[Install]
+WantedBy=default.target

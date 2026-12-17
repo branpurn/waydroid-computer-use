@@ -10,14 +10,14 @@ Let an agent **see** and **act** on a Waydroid Android UI: screenshot → decide
 
 ## Layers
 
-1. **Operator / viewer** — human-facing stream of frames + optional manual override.
-2. **Agent loop** — vision/policy → action schema → calls control plane.
-3. **Control plane** — reliable primitives on the Waydroid host:
-   - `screenshot` → PNG bytes / path
-   - `tap(x, y)`
-   - `swipe(x1,y1,x2,y2,duration_ms?)`
-   - `type(text)` / `keyevent(code)`
-4. **Runtime** — Waydroid session on Fedora; ADB into the Android container; optional Fedora-side helpers (display capture, systemd, packaging).
+1. **Operator / viewer** — human-facing stream of frames + optional manual override (`ui/`, default control port **8765**).
+2. **Agent loop** — vision/policy → action schema → calls control HTTP.
+3. **MCP server** — FastMCP tools over Streamable HTTP / stdio (`mcp_server/`), same driver as HTTP.
+4. **Control plane** — `control/driver.py` primitives on the Waydroid host:
+   - `screenshot` → PNG/JPEG bytes (`wm size` metadata)
+   - `tap` / `long_press` / `swipe` / `drag` / `scroll` / `type_text` / `keyevent`
+   - helper APK: `ui_tree`, UTF-8 type, clipboard (`uiautomator` is not used)
+5. **Runtime** — Waydroid session on Fedora; ADB into the Android container; user systemd (Weston, preflight, freeze).
 
 ## Action schema
 

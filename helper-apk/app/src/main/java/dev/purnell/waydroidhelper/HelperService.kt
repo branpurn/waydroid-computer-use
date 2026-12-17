@@ -1,0 +1,201 @@
+package dev.purnell.waydroidhelper
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.graphics.Rect
+import android.os.Bundle
+import android.util.Log
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONArray
+import org.json.JSONObject
+
+class HelperService : AccessibilityService() {
+    private var server: LoopbackServer? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        val port = LoopbackServer.DEFAULT_PORT
+        server = LoopbackServer(port) { method, path, query, body ->
+            handle(method, path, query, body)
+        }
+        server?.start()
+        Log.i(TAG, "accessibility connected; loopback :$port")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Tree is pulled on demand from rootInActiveWindow.
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        server?.stop()
+        server = None
+        super.onDestroy()
+    }
+
+    private fun handle(
+        method: String,
+        path: String,
+        query: Map<String, String>,
+        body: String,
+    ): Pair<Int, String> {
+        return when {
+            method == "GET" && path == "/health" -> 200 to healthJson().toString()
+            method == "GET" && path == "/ui-tree" -> {
+                val interactive = query["interactive_only"]?.equals("true", ignoreCase = true) != false
+                200 to uiTreeJson(interactive).toString()
+            }
+            method == "POST" && path == "/type" -> typeJson(body)
+            method == "GET" && path == "/clipboard" -> 200 to clipboardGet().toString()
+            method == "POST" && path == "/clipboard" -> clipboardSet(body)
+            else -> 404 to JSONObject().put("ok", false).put("error", "not_found").toString()
+        }
+    }
+
+    private fun healthJson(): JSONObject {
+        val root = rootInActiveWindow
+        return JSONObject()
+            .put("ok", true)
+            .put("service", "waydroid-helper")
+            .put("package", HelperService::class.java.`package`?.name ?: PACKAGE)
+            .put("hasRoot", root != null)
+            .put("listen", "${LoopbackServer.BIND_HOST}:${LoopbackServer.DEFAULT_PORT}")
+    }
+
+    private fun uiTreeJson(interactiveOnly: Boolean): JSONObject {
+        val root = rootInActiveWindow
+            ?: return JSONObject()
+                .put("ok", false)
+                .put("error", "no_root")
+                .put("message", "rootInActiveWindow is null; is the AccessibilityService enabled?")
+        val nodes = JSONArray()
+        walk(root, nodes, intArrayOf(0), interactiveOnly)
+        return JSONObject()
+            .put("ok", true)
+            .put("interactive_only", interactiveOnly)
+            .put("nodes", nodes)
+    }
+
+    private fun walk(
+        node: AccessibilityNodeInfo,
+        out: JSONArray,
+        index: IntArray,
+        interactiveOnly: Boolean,
+    ) {
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val clickable = node.isClickable
+        val editable = node.isEditable
+        val scrollable = node.isScrollable
+        val checkable = node.isCheckable
+        val longClickable = node.isLongClickable
+        val include = !interactiveOnly || Geometry.isInteractive(
+            clickable, editable, scrollable, checkable, longClickable,
+        )
+        if (include) {
+            val (cx, cy) = Geometry.center(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            val obj = JSONObject()
+                .put("index", index[0])
+                .put("text", node.text?.toString() ?: "")
+                .put("contentDesc", node.contentDescription?.toString() ?: "")
+                .put("resourceId", node.viewIdResourceName ?: "")
+                .put("class", node.className?.toString() ?: "")
+                .put("clickable", clickable)
+                .put("editable", editable)
+                .put("scrollable", scrollable)
+                .put("checked", node.isChecked)
+                .put("bounds", JSONObject()
+                    .put("left", bounds.left)
+                    .put("top", bounds.top)
+                    .put("right", bounds.right)
+                    .put("bottom", bounds.bottom))
+                .put("cx", cx)
+                .put("cy", cy)
+                .put("center", JSONArray().put(cx).put(cy))
+            out.put(obj)
+            index[0] = index[0] + 1
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            walk(child, out, index, interactiveOnly)
+        }
+    }
+
+    private fun typeJson(raw: String): Pair<Int, String> {
+        val parsed = try {
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            return 400 to JSONObject().put("ok", false).put("error", "invalid_json").toString()
+        }
+        val text = parsed.optString("text", "")
+        val clear = parsed.optBoolean("clear", false)
+        val submit = parsed.optBoolean("submit", false)
+        val target = findEditable()
+            ?: return 400 to JSONObject()
+                .put("ok", false)
+                .put("error", "no_editable")
+                .put("message", "No focused/editable node")
+                .toString()
+        val value = if (clear) {
+            text
+        } else {
+            (target.text?.toString() ?: "") + text
+        }
+        val args = Bundle()
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (submit && android.os.Build.VERSION.SDK_INT >= 30) {
+            target.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+        }
+        return 200 to JSONObject()
+            .put("ok", ok)
+            .put("clear", clear)
+            .put("submit", submit)
+            .toString()
+    }
+
+    private fun findEditable(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && (focused.isEditable || focused.isFocused)) {
+            return focused
+        }
+        return findEditableWalk(root)
+    }
+
+    private fun findEditableWalk(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findEditableWalk(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun clipboardGet(): JSONObject {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+        return JSONObject().put("ok", true).put("text", text)
+    }
+
+    private fun clipboardSet(raw: String): Pair<Int, String> {
+        val parsed = try {
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } catch (_: Exception) {
+            return 400 to JSONObject().put("ok", false).put("error", "invalid_json").toString()
+        }
+        val text = parsed.optString("text", "")
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("waydroid-helper", text))
+        return 200 to JSONObject().put("ok", true).toString()
+    }
+
+    companion object {
+        const val PACKAGE = "dev.purnell.waydroidhelper"
+        private const val TAG = "WaydroidHelper"
+    }
+}

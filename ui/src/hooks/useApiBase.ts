@@ -11,7 +11,7 @@ function defaultBase(): string {
       ? preferred
       : typeof alias === 'string' && alias.trim()
         ? alias
-        : 'http://localhost:8787';
+        : 'http://localhost:8765';
   return raw.trim().replace(/\/+$/, '');
 }
 
